@@ -1,0 +1,165 @@
+import asyncio
+import json
+import random
+import websockets
+from fastapi import FastAPI, WebSocket
+from fastapi.responses import HTMLResponse
+import uvicorn
+
+app = FastAPI()
+
+# --- CONFIGURATION ---
+TRADING_PAIRS = ["btcusdt", "ethusdt", "solusdt", "bnbusdt"]
+
+# --- ALPHA SIGNAL ENGINE ---
+def generate_alpha_signal(symbol, price):
+    """Simulates institutional signal detection."""
+    probability = random.randint(85, 99)
+    side = "BUY" if random.random() > 0.5 else "SELL"
+    metrics = ["Liquidity Sweep", "RSI Divergence", "Order Block Rejection", "Volume Spike"]
+    
+    return {
+        "symbol": symbol.upper(),
+        "side": side,
+        "price": price,
+        "probability": f"{probability}%",
+        "metric": random.choice(metrics),
+    }
+
+# --- SINGLE FILE FRONTEND (HTML + JS) ---
+HTML_CONTENT = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Kingpin Nexus | Unified Alpha</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lightweight-charts/dist/lightweight-charts.standalone.production.js"></script>
+    <style>
+        body { background: #050508; color: #e2e8f0; font-family: 'Inter', sans-serif; overflow: hidden; }
+        .glass { background: rgba(15, 15, 26, 0.7); backdrop-filter: blur(16px); border: 1px solid rgba(255, 255, 255, 0.05); }
+        .neon-gold { color: #ffcc00; }
+        .signal-card { animation: slideIn 0.3s ease-out; border-left: 3px solid #ffcc00; }
+        @keyframes slideIn { from { transform: translateX(-20px); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+        ::-webkit-scrollbar { width: 4px; }
+        ::-webkit-scrollbar-thumb { background: #333; border-radius: 10px; }
+    </style>
+</head>
+<body class="h-screen flex flex-col p-4 gap-4">
+    <nav class="glass rounded-2xl px-6 py-4 flex justify-between items-center">
+        <h1 class="text-xl font-black italic uppercase tracking-tighter text-white">
+            KINGPIN<span class="neon-gold">NEXUS</span>
+        </h1>
+        <div class="flex gap-4 items-center">
+            <button onclick="enableNotifications()" class="bg-neon-gold text-black text-[10px] font-bold px-4 py-2 rounded-lg hover:scale-105 transition-all">
+                ENABLE ALERTS
+            </button>
+            <div id="status" class="text-[10px] font-mono text-green-400">● LIVE</div>
+        </div>
+    </nav>
+
+    <main class="flex-1 grid grid-cols-12 gap-4 overflow-hidden">
+        <aside class="col-span-3 glass rounded-2xl p-4 flex flex-col gap-4 overflow-hidden">
+            <h3 class="text-[10px] font-bold uppercase tracking-widest text-gray-500">Institutional Stream</h3>
+            <div id="signal-feed" class="space-y-3 overflow-y-auto flex-1">
+                <div class="text-center py-10 text-gray-600 text-xs font-mono">Monitoring Liquidity...</div>
+            </div>
+        </aside>
+
+        <section class="col-span-9 glass rounded-2xl p-4 flex flex-col relative">
+            <div class="absolute top-6 left-6 z-10 flex gap-2">
+                <span id="active-symbol" class="bg-black/50 px-3 py-1 rounded text-xs font-bold border border-white/10">BTCUSDT</span>
+            </div>
+            <div id="chart-container" class="flex-1 w-full"></div>
+        </section>
+    </main>
+
+    <script>
+        // 1. Notifications
+        function enableNotifications() {
+            Notification.requestPermission().then(p => { if(p==='granted') alert("Alerts Active"); });
+        }
+
+        function pushAlert(sig) {
+            if (Notification.permission === 'granted') {
+                new Notification(`Signal: ${sig.side} ${sig.symbol}`, {
+                    body: `${sig.probability} Probability - ${sig.metric}`,
+                });
+            }
+        }
+
+        // 2. Charting
+        const chart = LightweightCharts.createChart(document.getElementById('chart-container'), {
+            layout: { background: { color: 'transparent' }, textColor: '#71717a' },
+            grid: { vertLines: { visible: false }, horzLines: { color: 'rgba(255,255,255,0.02)' } },
+            timeScale: { borderColor: 'rgba(255,255,255,0.05)', timeVisible: true },
+        });
+        const candleSeries = chart.addCandlestickSeries({
+            upColor: '#00ff9d', downColor: '#ff2a6d', borderVisible: false, wickUpColor: '#00ff9d', wickDownColor: '#ff2a6d'
+        });
+
+        // 3. WebSocket Multi-Pair Logic
+        const socket = new WebSocket(`ws://${window.location.host}/ws/nexus`);
+        socket.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            
+            // Updates main chart for BTCUSDT
+            if (data.symbol === 'BTCUSDT') {
+                candleSeries.update({
+                    time: data.time, open: data.open, high: data.high, low: data.low, close: data.close
+                });
+            }
+
+            if (data.signal) {
+                pushAlert(data.signal);
+                const feed = document.getElementById('signal-feed');
+                if(feed.innerText.includes('Monitoring')) feed.innerHTML = '';
+                
+                const color = data.signal.side === 'BUY' ? 'text-green-400' : 'text-red-500';
+                const html = `
+                    <div class="signal-card p-3 rounded-lg bg-white/5 border border-white/5">
+                        <div class="flex justify-between font-bold text-xs">
+                            <span class="${color}">${data.signal.side} ${data.signal.symbol}</span>
+                            <span class="text-white font-mono">${data.signal.probability}</span>
+                        </div>
+                        <div class="text-[9px] text-gray-500 mt-1 uppercase">${data.signal.metric}</div>
+                    </div>`;
+                feed.insertAdjacentHTML('afterbegin', html);
+            }
+        };
+    </script>
+</body>
+</html>
+"""
+
+@app.get("/")
+async def get():
+    return HTMLResponse(HTML_CONTENT)
+
+@app.websocket("/ws/nexus")
+async def websocket_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    streams = "/".join([f"{p}@kline_1m" for p in TRADING_PAIRS])
+    binance_uri = f"wss://://stream.binance.com{streams}"
+    
+    try:
+        async with websockets.connect(binance_uri) as b_ws:
+            while True:
+                raw_data = await b_ws.recv()
+                data = json.loads(raw_data)
+                k = data['data']['k']
+                symbol = data['data']['s']
+                
+                payload = {
+                    "time": k['t'] / 1000,
+                    "open": float(k['o']), "high": float(k['h']),
+                    "low": float(k['l']), "close": float(k['c']),
+                    "symbol": symbol,
+                    "signal": generate_alpha_signal(symbol, k['c']) if k['x'] else None
+                }
+                await websocket.send_json(payload)
+    except Exception:
+        pass
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=8000)
